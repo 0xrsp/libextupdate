@@ -1,0 +1,13 @@
+# Reusable library manifest for consumers (import libzcomms.sb first):
+#     import third_party/libzcomms/libzcomms.sb
+#     import third_party/libextupdate/libextupdate.sb
+# Marked `manual` so consumers only build `extupdate` when they `use` it.
+
+lib extupdate
+    src src/*.cpp
+    public include include
+    include src
+    public use zc_core zc_text zc_fs zc_os zc_net
+    public syslibs version
+    use zc_flags zc_warnings
+    manual

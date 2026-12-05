@@ -36,7 +36,7 @@
 
 enum ExtupState : u8 {
     EXTUP_IDLE,             // nothing checked yet
-    EXTUP_DISABLED,         // not checking: see ExtupStatus.error (dev build next to CMake files, no config, ...)
+    EXTUP_DISABLED,         // not checking: see ExtupStatus.error (dev build next to build files, no config, ...)
     EXTUP_CHECKING,
     EXTUP_UP_TO_DATE,       // also when the latest release is the skipped one (ExtupStatus.skipped)
     EXTUP_AVAILABLE,        // a newer release with changed files: ExtupStatus has the details
@@ -47,7 +47,7 @@ enum ExtupState : u8 {
 
 enum ExtupConfigFlags : u32 {
     EXTUP_HASH_ONLY       = 1u << 0,    // offer any release whose files differ, even when its version isn't newer
-    EXTUP_ALLOW_DEV_BUILD = 1u << 1,    // check even when the install folder holds CMakeCache.txt / build.ninja
+    EXTUP_ALLOW_DEV_BUILD = 1u << 1,    // check even when the install folder holds .sb_log / CMakeCache.txt / build.ninja
     EXTUP_NO_PRUNE        = 1u << 2,    // never remove files an earlier update installed and the release dropped
     EXTUP_NO_RELAUNCH_ENV = 1u << 3,    // extup_init doesn't read / clear the relaunch handshake variable
 };
@@ -153,5 +153,5 @@ u32 extup_release_notes(char* out, u32 cap);
 int extup_version_compare(const char* a, const char* b);
 // ProductVersion (else FileVersion) string of a module's VERSIONINFO resource (module = HMODULE, null = the exe).
 bool extup_module_version(void* module, char* out, u32 cap);
-// The folder holds a CMake build tree (CMakeCache.txt or build.ninja): a developer's build, not an install.
+// The folder holds a build tree (.sb_log, CMakeCache.txt or build.ninja): a developer's build, not an install.
 bool extup_is_dev_build(const char* dir);

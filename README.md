@@ -20,10 +20,10 @@ SHA-256, JSON), with no other dependencies.
 
 Standard `sha256sum` format: one `<sha256>  <path>` line per file, with `/` relative to the install folder
 (`locales/en-US.pak`). List every file that belongs to the app. Generate it from a staged release folder with the
-bundled CMake script (`EXTUPDATE_MANIFEST_SCRIPT` is set by `add_subdirectory`):
+bundled PowerShell script (`tools/make_manifest.ps1`):
 
-```cmake
-execute_process(COMMAND ${CMAKE_COMMAND} -DDIR=${stage} -DOUT=${dist}/SHA256SUMS.txt -P ${EXTUPDATE_MANIFEST_SCRIPT})
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File third_party/libextupdate/tools/make_manifest.ps1 -Dir $stage -Out "$dist\SHA256SUMS.txt"
 ```
 
 - **Direct vs. zip downloads:** Top-level manifest paths with a matching release asset are downloaded directly; all
@@ -39,15 +39,22 @@ execute_process(COMMAND ${CMAKE_COMMAND} -DDIR=${stage} -DOUT=${dist}/SHA256SUMS
 
 ## Usage
 
-Add as a git submodule (after `libzcomms`, which it reuses automatically):
+Add as a git submodule (alongside `libzcomms`, which must be imported first):
 
 ```sh
 git submodule add https://github.com/0xrsp/libextupdate third_party/libextupdate
 ```
 
-```cmake
-add_subdirectory(third_party/libextupdate EXCLUDE_FROM_ALL)
-target_link_libraries(app PRIVATE extupdate)
+Import `libextupdate.sb` from your `simpbuild.sb` after `libzcomms.sb` (the `extupdate` target is marked `manual`, so
+it is built only when a target `use`s it):
+
+```
+import third_party/libzcomms/libzcomms.sb
+import third_party/libextupdate/libextupdate.sb
+
+exe app windows
+    src src/*.cpp
+    use extupdate
 ```
 
 ```cpp
@@ -106,22 +113,21 @@ int app_main() {
 
 - Unlisted files in the install folder (portable `.ini` files, user data, logs) are never touched. Files installed by a
   previous update and removed from the new release are pruned only if unmodified.
-- Updates are skipped in build directories containing `CMakeCache.txt` or `build.ninja` unless `EXTUP_ALLOW_DEV_BUILD`
-  is set. The install folder must be user-writable (portable installs); read-only locations such as Program Files report
-  an error.
+- Updates are skipped in build directories containing `.sb_log`, `CMakeCache.txt` or `build.ninja` unless
+  `EXTUP_ALLOW_DEV_BUILD` is set. The install folder must be user-writable (portable installs); read-only locations
+  such as Program Files report an error.
 - Metadata and downloads are restricted to HTTPS on `api.github.com` / `github.com` and scoped to the configured
   repository's release URLs. Integrity is checked via the manifest and GitHub asset digests.
 
 ## Build and test
 
 Requires Windows x64, [LLVM](https://github.com/llvm/llvm-project/releases) (`clang-cl`, `lld-link` on `PATH`),
-CMake >= 3.29, Ninja, and MSVC headers/libraries + Windows SDK. Clone with `--recursive` (or run
+`simpbuild` on `PATH`, and MSVC headers/libraries + Windows SDK. Clone with `--recursive` (or run
 `git submodule update --init`) to fetch `third_party/libzcomms`.
 
 ```
-cmake --preset release
-cmake --build --preset release -- -j 6
-build\release\extupdate-tests.exe
+simpbuild build -c release          # or `simpbuild build` for debug
+build\sb-release\extupdate-tests.exe
 ```
 
 The test suite runs a local fake GitHub server on `127.0.0.1` covering single-file releases, manifest + HTTP range zip

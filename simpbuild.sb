@@ -1,0 +1,18 @@
+# Standalone build of libextupdate tests and CLI check tool.
+project libextupdate
+cstd 11
+cxxstd 20
+
+import third_party/libzcomms/libzcomms.sb
+import libextupdate.sb
+
+exe extupdate-tests
+    src tests/*.cpp
+    include src tests third_party/libzcomms/tests
+    use extupdate zc_test_main zc_flags zc_warnings
+    syslibs ws2_32
+    ldflags $(zc_cfg)
+
+exe extupdate-check
+    src examples/extup_check.cpp
+    use extupdate zc_flags zc_warnings

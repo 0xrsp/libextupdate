@@ -1363,7 +1363,7 @@ u8 extup_init(const ExtupConfig* cfg) {
         return EXTUP_INIT_FAILED;
     }
     if (!(g.cfg.flags & EXTUP_ALLOW_DEV_BUILD) && extup_is_dev_build(g.root)) {
-        set_state(EXTUP_DISABLED, "a development build (CMake files next to the exe): updates are off");
+        set_state(EXTUP_DISABLED, "a development build (build files next to the exe): updates are off");
         return EXTUP_INIT_OK;
     }
 

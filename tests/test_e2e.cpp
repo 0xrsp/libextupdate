@@ -271,6 +271,20 @@ TEST(test_e2e_gating, "e2e: version gating, skipped release, dev build, errors")
     extup_status(&st);
     CHECK(st.state == EXTUP_DISABLED);
     CHECK(!extup_check(0));
+
+    // A simpbuild build folder (.sb_log): also disabled.
+    char sb_dir[PATH_CAP], sb_log[PATH_CAP];
+    tf_fresh_dir("e2e-gating-sb", sb_dir, sizeof(sb_dir));
+    path_under(sb_log, sizeof(sb_log), sb_dir, ".sb_log");
+    tf_write_str(sb_log, "x");
+    CHECK(extup_is_dev_build(sb_dir));
+    ExtupConfig sb_cfg = cfg;
+    sb_cfg.install_dir = sb_dir;
+    CHECK(extup_init(&sb_cfg) == EXTUP_INIT_OK);
+    extup_status(&st);
+    CHECK(st.state == EXTUP_DISABLED);
+    CHECK(!extup_check(0));
+
     cfg.owner = "bad/owner";
     CHECK(extup_init(&cfg) == EXTUP_INIT_FAILED);
     fake_stop(&f);

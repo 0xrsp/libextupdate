@@ -3,8 +3,9 @@
 Common steps for every app:
 
 1. `git submodule add https://github.com/0xrsp/libextupdate third_party/libextupdate` (once the repository exists).
-2. CMake, after libzcomms: `add_subdirectory(third_party/libextupdate EXCLUDE_FROM_ALL)`, then link `extupdate` to the
-   GUI target only (not to shared core libraries or CLIs that don't update).
+2. In `simpbuild.sb`, after `import third_party/libzcomms/libzcomms.sb`:
+   `import third_party/libextupdate/libextupdate.sb`, then `use extupdate` on the GUI target only (not on shared core
+   libraries or CLIs that don't update).
 3. A version the app knows at run time (`current_version`). Without one every release whose files differ is offered
    (hash-only mode), which also offers a *downgrade* when someone runs a newer build.
 4. `extup_init` first thing in the GUI's main, `extup_check` once the window exists, a prompt drawn from
@@ -12,7 +13,7 @@ Common steps for every app:
    `TerminateProcess` / `ExitProcess` fast exit).
 5. A settings toggle "Check for updates on startup" (default on), the skipped tag (also updatable at runtime via
    `extup_set_skip_tag`), a "Check now" button (`EXTUP_CHECK_IGNORE_SKIP`) and the version on the About page.
-6. Release side: tag `vX.Y.Z`; upload `SHA256SUMS.txt` made with `cmake/extupdate_manifest.cmake` for multi-file apps.
+6. Release side: tag `vX.Y.Z`; upload `SHA256SUMS.txt` made with `tools/make_manifest.ps1` for multi-file apps.
 
 The worker calls `cfg.notify` from a background thread: point it at the app's wake (`app_wake()` from `zc/wake.h`, or
 `PostMessageW(hwnd, WM_NULL, 0, 0)` for loops that sleep in `MsgWaitForMultipleObjectsEx`).
@@ -21,8 +22,8 @@ The worker calls `cfg.notify` from a background thread: point it at the app's wa
 
 - Release today: `peregrine.exe`, `peregrine-cli.exe`, `SHA256SUMS.txt` (flat). Works as is: both exes are fetched
   as their own assets; a user who only kept `peregrine.exe` gets `peregrine-cli.exe` added (the manifest lists it).
-- Version: only `SERVER_VERSION` in `src/mcp/mcp.cpp`. Move it to a shared define (CMake `project(VERSION)` →
-  generated header + VERSIONINFO) and pass it as `current_version`.
+- Version: only `SERVER_VERSION` in `src/mcp/mcp.cpp`. Move it to a shared define (header + VERSIONINFO) and pass it
+  as `current_version`.
 - `wWinMain` (`src/app/main_gui.cpp`): `extup_init` at the top; `extup_check` after `session_init` /
   `host_ui_start`, not for scripted runs (`--keys`). `notify` → `session_notify()`.
 - Exit goes through `TerminateProcess` after flushing: call `extup_shutdown()` right before it.
@@ -35,15 +36,15 @@ The worker calls `cfg.notify` from a background thread: point it at the app's wa
 ## Overseer (`0xrsp/Overseer`, repo folder multi-acc-ade)
 
 - Release today: only `Overseer-<ver>-win-x64.zip` (top folder `Overseer-<ver>-win-x64/`). Needed: a manifest.
-  In `tools/package.cmake`, after staging and before zipping:
-  `execute_process(COMMAND ${CMAKE_COMMAND} -DDIR=${stage} -DOUT=${OUT_DIR}/SHA256SUMS.txt -P <libextupdate>/cmake/extupdate_manifest.cmake)`
-  (pass the script path in from cmake/package.cmake via `EXTUPDATE_MANIFEST_SCRIPT`), and upload `SHA256SUMS.txt`
-  with the zip. Also fix the packager picking up `bin/python/__pycache__/` (the manifest script skips it anyway).
+  In the packaging script, after staging and before zipping:
+  `powershell -NoProfile -ExecutionPolicy Bypass -File third_party/libextupdate/tools/make_manifest.ps1 -Dir $stage -Out "$outDir\SHA256SUMS.txt"`,
+  and upload `SHA256SUMS.txt` with the zip. Also fix the packager picking up `bin/python/__pycache__/` (the manifest
+  script skips it anyway).
 - Config: `archive_asset = "Overseer-{version}-win-x64.zip"` (needed when the API is rate limited),
-  `current_version` = "0.4.0" from the VERSIONINFO (`extup_module_version(dll_module, ...)` or a CMake define).
+  `current_version` = "0.4.0" from the VERSIONINFO (`extup_module_version(dll_module, ...)` or a version define).
 - Overseer.exe, Overseer.dll and chrome_elf.dll must be replaced together (signing); they are: one swap.
-- Add `version` to `ADE_DLL_DELAYLOAD` in `cmake/cef.cmake` (`extupdate` links `version.lib` for `extup_module_version`)
-  so `Overseer.dll` continues to pass `tools/dll_imports.cmake`.
+- Add `version` to `Overseer.dll`'s delay-load list (`extupdate` links `version.lib` for `extup_module_version`)
+  so `Overseer.dll` continues to pass its DLL imports check.
 - `extup_init` only in the browser process path of `app_main`, before `instance_claim` (the relaunched process waits
   there for the old one to exit, then claims the instance). Never in CEF subprocesses (`--type=...`) or
   `--mcp-bridge` helpers.

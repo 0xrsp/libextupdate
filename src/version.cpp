@@ -169,7 +169,7 @@ bool extup_module_version(void* module, char* out, u32 cap) {
 
 bool extup_is_dev_build(const char* dir) {
     if (!dir || !*dir) return false;
-    const char* markers[] = { "CMakeCache.txt", "build.ninja" };
+    const char* markers[] = { ".sb_log", "CMakeCache.txt", "build.ninja" };
     for (u32 i = 0; i < ARRAY_COUNT(markers); ++i) {
         char p[PATH_CAP];
         if (path_join(p, sizeof(p), dir, markers[i]) && extup_detail::path_is_file_long(p)) return true;
