@@ -1,49 +1,52 @@
 # libextupdate
 
-Self-update for Windows apps released on GitHub. On startup the app asks for the latest release of its repository,
-compares the release's files (SHA-256) with the files in its install folder, and, when the user agrees, downloads the
-changed files, swaps them in and restarts. The prompt is the app's own UI: this library only does the work and
-reports its state.
+Self-update static library for Windows apps released on GitHub. On startup the app checks its repository's latest
+release, compares SHA-256 digests against its install folder, and when the user agrees, downloads only the changed
+files, swaps them in and restarts. The prompt is the app's own UI; this library handles the check, download,
+verification and swap.
 
-Static library, C-style C++ (clang-cl, static CRT), built on [libzcomms](https://github.com/0xrsp/libzcomms)
-(WinHTTP client, SHA-256, JSON). No other dependencies.
+Written in C-style C++ (`clang-cl`, static CRT) on top of [libzcomms](https://github.com/0xrsp/libzcomms) (WinHTTP,
+SHA-256, JSON), with no other dependencies.
 
-## What a release needs
+## Release layout
 
 | App shape | Release assets | How files are compared |
 |---|---|---|
-| One exe (Sandcat, sane-term) | `app.exe` (+ any other files) | GitHub's SHA-256 digest of each asset that exists in the install folder |
-| A few loose files (Peregrine) | the files + `SHA256SUMS.txt` | the manifest; each file is downloaded as its own asset |
-| A folder tree (Overseer) | `App-x.y.z-win-x64.zip` + `SHA256SUMS.txt` | the manifest; files come from the zip |
+| Single exe | `app.exe` (+ optional loose files) | GitHub's SHA-256 digest for each asset present in the install folder |
+| Loose files | the files + `SHA256SUMS.txt` | manifest; each changed file is downloaded as its own asset |
+| Folder tree / archive | `App-x.y.z-win-x64.zip` + `SHA256SUMS.txt` | manifest; changed files are fetched from the zip |
 
-`SHA256SUMS.txt` is `sha256sum` output: one `<sha256>  <path>` line per file, paths relative to the install folder
-with `/` for sub-folders (`locales/en-US.pak`). It lists **every** file the app consists of. Generate it from the
-staged release folder:
+### Manifest (`SHA256SUMS.txt`)
+
+Standard `sha256sum` format: one `<sha256>  <path>` line per file, with `/` relative to the install folder
+(`locales/en-US.pak`). List every file that belongs to the app. Generate it from a staged release folder with the
+bundled CMake script (`EXTUPDATE_MANIFEST_SCRIPT` is set by `add_subdirectory`):
 
 ```cmake
-# in the app's packaging script (EXTUPDATE_MANIFEST_SCRIPT is set by add_subdirectory(third_party/libextupdate))
 execute_process(COMMAND ${CMAKE_COMMAND} -DDIR=${stage} -DOUT=${dist}/SHA256SUMS.txt -P ${EXTUPDATE_MANIFEST_SCRIPT})
 ```
 
-For each manifest path, a top-level file with a release asset of the same name is downloaded directly; everything
-else comes from the release's zip (a single top-level folder inside the zip, `App-1.0/`, is skipped). Only the zip
-entries that changed are fetched, with HTTP range requests against the zip's central directory, unless more than
-64 entries or half the zip changed (then the whole zip is downloaded once). So uploading `Overseer.exe` /
-`Overseer.dll` as separate assets is optional: a release that only changes them costs a few MB either way.
+- **Direct vs. zip downloads:** Top-level manifest paths with a matching release asset are downloaded directly; all
+  other paths come from the release's zip (a single top-level folder inside the zip, such as `App-1.0/`, is stripped).
+  Only changed zip entries are fetched via HTTP range requests against the central directory, falling back to a full
+  zip download when more than 64 entries or half the zip changed.
+- **Versions:** Tags follow `[v]major.minor.patch[-prerelease]`. By default only tags newer than `current_version`
+  are offered; hashes then decide which files need fetching.
+- **API rate-limit fallback:** GitHub allows 60 unauthenticated API requests/hour per IP. When rate-limited, the
+  latest tag is read from `github.com/<owner>/<repo>/releases/latest` and assets are fetched directly by URL. Set
+  `archive_asset` (e.g. `"MyApp-{version}-win-x64.zip"`) for zip releases so the fallback knows the archive name.
+  Without a manifest, the running exe's asset is verified by TLS only (GitHub digests come from the API).
 
-GitHub's API allows 60 unauthenticated requests per hour per IP (shared office / VPN addresses run out). When it
-refuses, the latest tag is read from the `github.com/<owner>/<repo>/releases/latest` redirect and assets are fetched
-by their download URLs: the manifest, its top-level files, the zip by `archive_asset` (set it, with `{version}`:
-`"Overseer-{version}-win-x64.zip"`) and, without a manifest, the running exe's asset (verified by TLS only, as
-GitHub's digests come from the API).
+## Usage
 
-Tags are versions: `v1.2.3` (an optional `v`, dot-separated numbers, optional `-prerelease`). By default only a tag
-newer than the running app's version is offered; the hashes then decide which files to fetch.
+Add as a git submodule (after `libzcomms`, which it reuses automatically):
 
-## Using it
+```sh
+git submodule add https://github.com/0xrsp/libextupdate third_party/libextupdate
+```
 
 ```cmake
-add_subdirectory(third_party/libextupdate EXCLUDE_FROM_ALL)    # after libzcomms, which it then reuses
+add_subdirectory(third_party/libextupdate EXCLUDE_FROM_ALL)
 target_link_libraries(app PRIVATE extupdate)
 ```
 
@@ -53,64 +56,67 @@ target_link_libraries(app PRIVATE extupdate)
 int app_main() {
     ExtupConfig cfg = {};
     cfg.owner = "0xrsp";
-    cfg.repo = "Overseer";
-    cfg.current_version = APP_VERSION;            // or extup_module_version(nullptr, buf, cap)
-    cfg.skip_tag = settings.skipped_update;       // the user's "Skip this version"
-    cfg.notify = [](void*) { app_wake(); };        // wakes the UI thread (called on a background thread)
-    if (extup_init(&cfg) == EXTUP_INIT_EXIT) return 0;    // first: finishes / applies an earlier update
-    ...                                                    // window, single-instance checks, ...
+    cfg.repo = "MyApp";
+    cfg.current_version = APP_VERSION;             // or extup_module_version(nullptr, buf, cap)
+    cfg.skip_tag = settings.skipped_update;        // user's "Skip this version"
+    cfg.notify = [](void*) { app_wake(); };        // wakes the UI thread (called from worker thread)
+    if (extup_init(&cfg) == EXTUP_INIT_EXIT) return 0;     // first: finishes / applies an earlier update
+
+    // ... create window, single-instance checks ...
     if (settings.check_for_updates) extup_check(0);
+
     while (running) {
         ExtupStatus st;
         extup_status(&st);
-        // EXTUP_AVAILABLE: "Sandcat v0.2.0 is available (3 files, 2.4 MB). Update and restart?"
+        // EXTUP_AVAILABLE: "MyApp v0.2.0 is available (3 files, 2.4 MB). Update and restart?"
         //     [Update]          extup_download()
-        //     [Skip version]    settings.skipped_update = st.tag
+        //     [Skip version]    extup_set_skip_tag(st.tag); settings.skipped_update = st.tag
         // EXTUP_DOWNLOADING: progress st.done_bytes / st.download_bytes
         // EXTUP_READY:
-        //     [Restart now]     extup_schedule(EXTUP_APPLY_AT_EXIT_RELAUNCH); quit the app normally
+        //     [Restart now]     extup_schedule(EXTUP_APPLY_AT_EXIT_RELAUNCH); quit normally
         //     [On next start]   extup_schedule(EXTUP_APPLY_AT_NEXT_START)
         // EXTUP_ERROR: st.error
         // st.updated_to[0]: "Updated to <tag>" (this run was started by an update)
     }
-    ... shut down: windows, child processes, browser ...
-    extup_shutdown();                              // last: applies a scheduled update, starts the new version
+
+    // ... shut down windows, child processes, etc. ...
+    extup_shutdown();                              // last: applies scheduled update and relaunches
 }
 ```
 
-`extup_check(EXTUP_CHECK_DOWNLOAD)` downloads in the background right away, so the prompt can say "ready, restart
-now?". A "Check for updates" button passes `EXTUP_CHECK_IGNORE_SKIP`. `extup_release_notes` returns the release's
-Markdown body. A CLI can do `extup_check` → `extup_wait` → `extup_download` → `extup_wait` → `extup_apply_now`.
+- Pass `EXTUP_CHECK_DOWNLOAD` to download in the background immediately; pass `EXTUP_CHECK_IGNORE_SKIP` for a manual
+  "Check for updates" button.
+- `extup_release_notes` returns the release's Markdown body.
+- CLI tools can run synchronously: `extup_check` -> `extup_wait` -> `extup_download` -> `extup_wait` -> `extup_apply_now`.
+- Call `extup_init` only in the main process, not in helper/renderer/broker subprocesses launched from the same exe.
 
-Call `extup_init` only in the main process: not in browser / renderer / helper child processes started from the
-same exe (CEF subprocesses, `--mcp-bridge`, brokers).
+## How updates are applied
 
-## How it applies an update
-
-1. Files are downloaded to `<install>\.extupdate\stage\<tag>\files\` (hidden folder, same volume as the install, so
-   the swap is renames), each verified against its SHA-256. An interrupted download resumes per file.
-2. When the update is applied (at exit, at the next start, or `extup_apply_now`), the staged files are verified
-   again, a journal is written, and each file is swapped: the current file is renamed into `.extupdate\old\<id>\`
-   (Windows allows renaming a running exe or a loaded dll, so other running copies, brokers and helpers keep
-   working), then the new one is renamed into place. Files in use without delete sharing are retried for 10 s.
-3. If any step fails, everything is put back. If the process dies mid-swap, the next `extup_init` rolls it back from
+1. Changed files download into `<install>\.extupdate\stage\<tag>\files\` (hidden folder on the same volume so the swap
+   is an atomic rename) and are verified by SHA-256. Interrupted downloads resume per file.
+2. On apply (at exit, next start, or `extup_apply_now`), staged files are re-verified, a journal is written, and each
+   target is swapped: the existing file is renamed into `.extupdate\old\<id>\` (Windows permits renaming a running exe
+   or loaded DLL), then the new file is renamed into place. Locked files without delete sharing are retried for 10 s.
+3. On any failure everything is rolled back. If the process terminates mid-swap, the next `extup_init` recovers from
    the journal.
-4. The new version is started with the same command line and an `EXTUPDATE_RELAUNCH` variable; its `extup_init`
-   waits for the old process to exit (single-instance locks) and reports `updated_to`. Old files are deleted on a
-   later start, once nothing runs them.
+4. The new version launches with the same command line and `EXTUPDATE_RELAUNCH` set; its `extup_init` waits for the old
+   process to exit (preserving single-instance locks) and sets `st.updated_to`. Old files are removed on a later start.
 
-Files in the install folder that the release doesn't list are never touched (portable ini files, user skills, logs).
-A file the previous update installed and the new release dropped is removed, unless it was modified.
+**Safety and scope:**
 
-Updates are skipped when the install folder holds `CMakeCache.txt` or `build.ninja` (a developer's build folder);
-`EXTUP_ALLOW_DEV_BUILD` turns that off. The install folder must be writable by the user (portable installs); an
-install under Program Files reports an error instead of updating.
-
-Trust: release metadata and downloads come over HTTPS from api.github.com / github.com only (download URLs must be
-this repository's release URLs); integrity comes from the manifest and GitHub's asset digests. Anyone who can
-publish a release on the repository can ship code to its users.
+- Unlisted files in the install folder (portable `.ini` files, user data, logs) are never touched. Files installed by a
+  previous update and removed from the new release are pruned only if unmodified.
+- Updates are skipped in build directories containing `CMakeCache.txt` or `build.ninja` unless `EXTUP_ALLOW_DEV_BUILD`
+  is set. The install folder must be user-writable (portable installs); read-only locations such as Program Files report
+  an error.
+- Metadata and downloads are restricted to HTTPS on `api.github.com` / `github.com` and scoped to the configured
+  repository's release URLs. Integrity is checked via the manifest and GitHub asset digests.
 
 ## Build and test
+
+Requires Windows x64, [LLVM](https://github.com/llvm/llvm-project/releases) (`clang-cl`, `lld-link` on `PATH`),
+CMake >= 3.29, Ninja, and MSVC headers/libraries + Windows SDK. Clone with `--recursive` (or run
+`git submodule update --init`) to fetch `third_party/libzcomms`.
 
 ```
 cmake --preset release
@@ -118,6 +124,10 @@ cmake --build --preset release -- -j 6
 build\release\extupdate-tests.exe
 ```
 
-The tests run a fake GitHub on 127.0.0.1 and drive the whole flow (single files, manifest + zip by ranges, whole-zip
-fallback, version gating, tampered downloads, rollback with a locked file, a running exe being replaced, recovery from
-a cut-off swap).
+The test suite runs a local fake GitHub server on `127.0.0.1` covering single-file releases, manifest + HTTP range zip
+downloads, whole-zip fallback, version gating, tampered downloads, rollback on locked files, live exe replacement, and
+crash recovery.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
