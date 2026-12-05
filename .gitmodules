@@ -1,0 +1,3 @@
+[submodule "third_party/libzcomms"]
+	path = third_party/libzcomms
+	url = https://github.com/0xrsp/libzcomms
