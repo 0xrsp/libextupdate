@@ -4,6 +4,8 @@
 #include "zc/test.h"
 #include <string.h>
 
+using namespace extup_detail;
+
 TEST(test_version_compare, "version: compare") {
     struct Case { const char* a; const char* b; int want; };
     const Case cases[] = {
@@ -24,9 +26,18 @@ TEST(test_version_compare, "version: compare") {
 TEST(test_rel_ok, "manifest: path checks") {
     const char* good[] = { "a.exe", "sub/b.dll", "locales/en-US.pak", "bin/python/Lib/x.py", ".hidden", "a.extupdate" };
     const char* bad[] = { "", "/abs", "C:/x", "a/../b", "..", "./a", "a//b", "a\\b", "a:b", "nul", "dir/con.txt", "a.",
-                          "a ", "x/", ".extupdate/lock", "x/.EXTUPDATE/y", ".git/config", "a\x01" };
+                          "a ", "x/", ".extupdate/lock", "x/.EXTUPDATE/y", ".git/config", "a\x01",
+                          "EXTUPD~1/installed.txt", "extupd~2/pending", "EX12AB~1/x", "sub/EXTUPD~1.TXT/y",
+                          "bad\xFFutf8.txt", "bidi\xE2\x80\xAE.exe" };
     for (const char* p : good) CHECKF(extup_rel_ok(p), "%s", p);
     for (const char* p : bad) CHECKF(!extup_rel_ok(p), "%s", p);
+    CHECK(!extup_rel_ok(nullptr));
+    // hex_to_sha strict trailing NUL and null guard
+    u8 sha[SHA_SIZE];
+    CHECK(!hex_to_sha(nullptr, sha));
+    CHECK(!hex_to_sha("ec1fd53996d51002e5479ba562cae7b48cfe883bb2c8bf29aaf39c2a24dc11edz", sha));
+    CHECK(!hex_to_sha("ec1fd53996d51002e5479ba562cae7b48cfe883bb2c8bf29aaf39c2a24dc11ed ", sha));
+    CHECK(hex_to_sha("ec1fd53996d51002e5479ba562cae7b48cfe883bb2c8bf29aaf39c2a24dc11ed", sha));
 }
 
 static const char* H1 = "ec1fd53996d51002e5479ba562cae7b48cfe883bb2c8bf29aaf39c2a24dc11ed";
@@ -143,6 +154,50 @@ TEST(test_tag_dir_name, "plan: tag folder names") {
     CHECK(strcmp(out, "_") == 0);
     tag_dir_name("..", out, sizeof(out));
     CHECK(strcmp(out, "_") == 0);
+    tag_dir_name("CON", out, sizeof(out));
+    CHECK(strcmp(out, "_CON") == 0);
+    tag_dir_name("NUL.1", out, sizeof(out));
+    CHECK(strcmp(out, "_NUL.1") == 0);
+}
+
+TEST(test_parse_security_hardening, "parse: Unicode duplicates, prefix sorting, release sanitization, plan duplicates") {
+    char err[256];
+    Manifest m;
+    // Unicode case-insensitive duplicate ("café.txt" vs "CAFÉ.txt")
+    char udup[512];
+    snprintf(udup, sizeof(udup), "%s  caf\xC3\xA9.txt\n%s  CAF\xC3\x89.txt\n", H1, H2);
+    CHECK(!manifest_parse(udup, (u32)strlen(udup), &m, err, sizeof(err)));
+    // File-vs-dir conflict with an intervening entry ("a", "a-mid", "a/b")
+    char pref[512];
+    snprintf(pref, sizeof(pref), "%s  a\n%s  a-mid\n%s  a/b\n", H1, H2, H1);
+    CHECK(!manifest_parse(pref, (u32)strlen(pref), &m, err, sizeof(err)));
+
+    // Release parser: reject control chars / slash in tag_name; strip unsafe html_url; reject non-string state.
+    Release r;
+    const char* bad_tags[] = {
+        "{\"tag_name\":\"v1\\ntag v0\"}",
+        "{\"tag_name\":\"\"}",
+        "{\"tag_name\":\"..\"}",
+        "{\"tag_name\":\"a/b\"}",
+    };
+    for (const char* js : bad_tags) CHECK(!release_parse(js, (u32)strlen(js), &r, err, sizeof(err)));
+    const char* bad_html =
+        "{\"tag_name\":\"v1.0\",\"html_url\":\"javascript:alert(1)\","
+        "\"assets\":[{\"name\":\"a.exe\",\"browser_download_url\":\"https://github.com/o/r/releases/download/v1.0/a.exe\","
+        "\"size\":10,\"state\":123}]}";
+    CHECKF(release_parse(bad_html, (u32)strlen(bad_html), &r, err, sizeof(err)), "%s", err);
+    CHECK(r.html_url[0] == 0);
+    CHECK(r.assets.count == 0);
+    release_free(&r);
+
+    // Plan parser: reject duplicate paths and duplicate tag lines.
+    StagedPlan q;
+    char dup_plan[512];
+    snprintf(dup_plan, sizeof(dup_plan), "extupdate-plan 1\ntag v1\nput %s a.exe\nput %s A.EXE\n", H1, H2);
+    CHECK(!plan_parse(dup_plan, (u32)strlen(dup_plan), &q, err, sizeof(err)));
+    char dup_tag[256];
+    snprintf(dup_tag, sizeof(dup_tag), "extupdate-plan 1\ntag v1\ntag v2\nput %s a.exe\n", H1);
+    CHECK(!plan_parse(dup_tag, (u32)strlen(dup_tag), &q, err, sizeof(err)));
 }
 
 TEST(test_fuzz_manifest, "fuzz: manifest / release / plan parsers") {

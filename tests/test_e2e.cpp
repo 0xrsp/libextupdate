@@ -11,6 +11,8 @@
 #include <stdio.h>
 #include <string.h>
 
+using namespace extup_detail;
+
 namespace {
 
 struct Asset {
@@ -482,5 +484,96 @@ TEST(test_e2e_rate_limited_exe, "e2e: API rate limited, no manifest: the running
     fg_route(f.srv, "/o/r/releases/latest", "", 0, 404);
     st = run_check(0);
     CHECKF(st.state == EXTUP_ERROR, "state %u: %s", st.state, st.error);
+    fake_stop(&f);
+}
+
+TEST(test_e2e_security_and_skip_tag, "e2e: skip_tag setter, {tag} without 'v', non-version gating, URL traversal, bad redirects") {
+    Fake f;
+    fake_start(&f, "e2e-sec");
+    put(&f, "a.txt", "A1");
+    const Asset a1[] = { { "a.txt", "A2", 2, true } };
+    fake_release(&f, "v2.0", a1, 1);
+
+    // 1. extup_status(nullptr) does not crash; extup_set_skip_tag transitions AVAILABLE -> UP_TO_DATE (skipped).
+    extup_status(nullptr);
+    ExtupConfig cfg = fake_config(&f, "1.0");
+    CHECK(extup_init(&cfg) == EXTUP_INIT_OK);
+    ExtupStatus st = run_check(0);
+    CHECKF(st.state == EXTUP_AVAILABLE && strcmp(st.tag, "v2.0") == 0, "state %u: %s", st.state, st.error);
+    extup_set_skip_tag("v2.0");
+    extup_status(&st);
+    CHECK(st.state == EXTUP_UP_TO_DATE && st.skipped);
+    // Subsequent background check respects the updated skip_tag; clearing it offers the release again.
+    st = run_check(0);
+    CHECK(st.state == EXTUP_UP_TO_DATE && st.skipped);
+    extup_set_skip_tag("");
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_AVAILABLE, "state %u: %s", st.state, st.error);
+
+    // 2. Non-version release tag must NOT bypass version gating (prevents downgrade attacks).
+    fake_release(&f, "legacy", a1, 1);
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_UP_TO_DATE, "non-version tag bypassed gate: state %u", st.state);
+    fake_release(&f, "v0.1.0-", a1, 1);
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_UP_TO_DATE, "malformed tag bypassed gate: state %u", st.state);
+
+    // 3. URL path-traversal in browser_download_url must be rejected.
+    char trav_url[256];
+    snprintf(trav_url, sizeof(trav_url), "%so/r/releases/download/../../../../evil/repo/releases/download/v2.0/a.txt", f.dl);
+    const Asset a_trav[] = { { "a.txt", "A2", 2, true, nullptr, trav_url } };
+    fake_release(&f, "v3.0", a_trav, 1);
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_ERROR, "traversal URL was accepted: state %u", st.state);
+
+    // 4. Rate-limit web fallback with cross-repo / traversal redirect Location must be rejected.
+    const char* rl_body = "{\"message\":\"API rate limit exceeded\"}";
+    fg_route(f.srv, "/repos/o/r/releases/latest", rl_body, (u32)strlen(rl_body), 403);
+    char bad_loc[256];
+    snprintf(bad_loc, sizeof(bad_loc), "%sevil/repo/releases/tag/v9.0", f.dl);
+    fg_redirect(f.srv, "/o/r/releases/latest", bad_loc);
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_ERROR, "cross-repo redirect accepted: state %u", st.state);
+    snprintf(bad_loc, sizeof(bad_loc), "%so/r/releases/tag/..", f.dl);
+    fg_redirect(f.srv, "/o/r/releases/latest", bad_loc);
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_ERROR, "dotdot tag redirect accepted: state %u", st.state);
+
+    // 5. Rate-limit web fallback for manifest app (archive_asset set) must fail closed when SHA256SUMS.txt is 404.
+    snprintf(bad_loc, sizeof(bad_loc), "%so/r/releases/tag/v4.0", f.dl);
+    fg_redirect(f.srv, "/o/r/releases/latest", bad_loc);
+    cfg.archive_asset = "App-{tag}.zip";
+    CHECK(extup_init(&cfg) == EXTUP_INIT_OK);
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_ERROR, "manifest app downgraded on 404: state %u", st.state);
+
+    // 6. {tag} template substitution with a non-'v' tag ("2.0") must not over-read or drop ".zip".
+    Vec<char> zip = {}, big = {};
+    bool have_zip = false;
+    manifest_release(&f, &zip, &big, &have_zip);
+    if (have_zip) {
+        // Publish release under tag "2.0" (no leading 'v') with archive "App-2.0.zip".
+        const char* mf_txt = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  empty.txt\n";
+        const Asset assets2[] = {
+            { "SHA256SUMS.txt", mf_txt, (u32)strlen(mf_txt), true },
+            { "empty.txt", "", 0, true },
+            { "App-2.0.zip", zip.data, zip.count, true },
+        };
+        fake_release(&f, "2.0", assets2, 3);
+        cfg.archive_asset = "App-{tag}.zip";
+        CHECK(extup_init(&cfg) == EXTUP_INIT_OK);
+        st = run_check(0);
+        CHECKF(st.state == EXTUP_AVAILABLE && strcmp(st.tag, "2.0") == 0, "state %u: %s", st.state, st.error);
+    }
+    vec_free(&zip);
+    vec_free(&big);
+
+    // 7. Cross-origin redirect from local server to an external/different host must be blocked by fetch.cpp.
+    fg_redirect(f.srv, "/repos/o/r/releases/latest", "https://example.com/evil");
+    cfg.archive_asset = nullptr;
+    CHECK(extup_init(&cfg) == EXTUP_INIT_OK);
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_ERROR && strstr(st.error, "unsafe redirect"), "state %u: %s", st.state, st.error);
+
     fake_stop(&f);
 }

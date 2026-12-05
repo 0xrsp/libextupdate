@@ -10,6 +10,8 @@
 #include <stdio.h>
 #include <string.h>
 
+using namespace extup_detail;
+
 // Helper modes of this exe: a process to replace while it runs, and a relaunch target that exits at once.
 TEST_EARLY(extup_helper_modes) {
     if (argc >= 2 && wcscmp(argv[1], L"--extup-sleep") == 0) {
@@ -216,4 +218,65 @@ TEST(test_pending_marker, "install: pending marker") {
     char f[PATH_CAP];
     join(f, root, ".extupdate/pending"), tf_write_str(f, "../x\n1 2 3\n");
     CHECK(!pending_read(root, &q));
+}
+
+TEST(test_install_security_junction_and_journal, "install: NTFS junction blocked, crafted journal can't evict user files, long-path rollback") {
+    char root[PATH_CAP], victim[PATH_CAP], f[PATH_CAP], err[512] = "";
+    tf_fresh_dir("sec-junc", root, sizeof(root));
+    tf_fresh_dir("sec-victim", victim, sizeof(victim));
+    join(f, victim, "precious.txt"), tf_write_str(f, "do not delete");
+    // Create a junction <root>\.extupdate\old -> <victim> (no admin required for mklink /J).
+    char work[PATH_CAP], old_junc[PATH_CAP];
+    join(work, root, ".extupdate");
+    dir_make(work);
+    join(old_junc, root, ".extupdate/old");
+    char cmd[PATH_CAP * 2];
+    snprintf(cmd, sizeof(cmd), "cmd /c mklink /J \"%s\" \"%s\" >nul 2>&1", old_junc, victim);
+    if (system(cmd) == 0) {
+        install_recover(root);
+        // Victim directory and its file must survive untouched.
+        join(f, victim, "precious.txt");
+        CHECK(tf_equals(f, "do not delete"));
+        // Remove the junction cleanly (without deleting victim contents).
+        dir_delete_tree(old_junc);
+        CHECK(tf_equals(f, "do not delete"));
+    }
+
+    // Junction inside install_dir: install_apply must refuse writing through it.
+    char sub_junc[PATH_CAP];
+    join(sub_junc, root, "plugins");
+    snprintf(cmd, sizeof(cmd), "cmd /c mklink /J \"%s\" \"%s\" >nul 2>&1", sub_junc, victim);
+    if (system(cmd) == 0) {
+        const char* puts1[][2] = { { "plugins/evil.dll", "payload" } };
+        stage(root, "v2", puts1, 1, nullptr, 0, nullptr);
+        CHECK(!install_apply(root, "v2", 100, err, sizeof(err)));
+        join(f, victim, "evil.dll");
+        CHECK(!tf_exists(f));
+        dir_delete_tree(sub_junc);
+    }
+
+    // Crafted v2 journal with a mismatching SHA must NOT evict an unrelated user file.
+    tf_fresh_dir("sec-journal", root, sizeof(root));
+    join(f, root, "user.ini"), tf_write_str(f, "my settings");
+    join(f, root, ".extupdate/journal.txt");
+    tf_write_str(f, "extupdate-journal 2\nstage v9\nold 20260101-000000-000000000000\n"
+                    "put 0000000000000000000000000000000000000000000000000000000000000000 user.ini\n");
+    install_recover(root);
+    join(f, root, "user.ini");
+    CHECK(tf_equals(f, "my settings"));
+
+    // Long path (>= 260 chars): apply and rollback must preserve original files without data loss.
+    tf_fresh_dir("sec-long", root, sizeof(root));
+    const char* deep = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"
+                       "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/"
+                       "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc/"
+                       "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd/file.dat";
+    join(f, root, deep), tf_write_str(f, "orig-long");
+    join(f, root, "blocker"), dir_make(f);      // directory forces rollback after moving `deep`
+    const char* puts_long[][2] = { { deep, "new-long" }, { "blocker", "now-a-file" } };
+    stage(root, "v2", puts_long, 2, nullptr, 0, nullptr);
+    CHECK(!install_apply(root, "v2", 100, err, sizeof(err)));
+    join(f, root, deep);
+    CHECK(tf_equals(f, "orig-long"));
+    dir_delete_tree(root);
 }

@@ -11,6 +11,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+using namespace extup_detail;
+
 namespace {
 
 struct Route {

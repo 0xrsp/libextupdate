@@ -1,9 +1,12 @@
 // ZIP archive structures (APPNOTE 6.3): end of central directory, zip64 records, central directory, local headers,
-// and entry extraction (stored / deflate with size and CRC-32 checks).
-#include "zip.h"
+// and entry extraction (stored / deflate with size, cap and CRC-32 checks).
+#include "internal.h"
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+namespace extup_detail {
 
 namespace {
 
@@ -14,6 +17,7 @@ constexpr u32 SIG_ZIP64_EOCD = 0x06064b50;
 constexpr u32 SIG_ZIP64_LOCATOR = 0x07064b50;
 constexpr u32 CENTRAL_SIZE = 46;
 constexpr u32 LOCATOR_SIZE = 20;
+constexpr u16 ENCRYPTED_FLAGS = (u16)(1u | (1u << 6) | (1u << 13));
 
 PRINTF_FMT(3, 4) bool fail(char* err, u32 cap, const char* fmt, ...) {
     if (err && cap) {
@@ -105,7 +109,14 @@ bool extract_sink(void* user, const u8* p, u32 n) {
     return !s->sink || s->sink(s->user, p, n);
 }
 
-} // namespace
+int cmp_zip_idx(void* ctx, const void* a, const void* b) {
+    const ZipDir* z = (const ZipDir*)ctx;
+    const u32 ia = *(const u32*)a;
+    const u32 ib = *(const u32*)b;
+    return path_cmp_ci(zip_name(z, &z->entries.data[ia]), zip_name(z, &z->entries.data[ib]));
+}
+
+}  // namespace
 
 bool zip_find_end(const u8* tail, u32 tail_len, u64 archive_size, ZipEnd* out, char* err, u32 cap) {
     *out = {};
@@ -120,19 +131,28 @@ bool zip_find_end(const u8* tail, u32 tail_len, u64 archive_size, ZipEnd* out, c
     const u8* p = tail + at;
     const u16 disk = rd16(p + 4), cd_disk = rd16(p + 6), disk_entries = rd16(p + 8), entries = rd16(p + 10);
     const u32 cd_size = rd32(p + 12), cd_offset = rd32(p + 16);
-    if (disk == 0xFFFF || cd_disk == 0xFFFF || disk_entries == 0xFFFF || entries == 0xFFFF || cd_size == 0xFFFFFFFFu ||
-        cd_offset == 0xFFFFFFFFu) {
-        if (at < LOCATOR_SIZE || rd32(p - LOCATOR_SIZE) != SIG_ZIP64_LOCATOR)
-            return fail(err, cap, "zip64 end of central directory locator not found");
+    const bool saturated = disk == 0xFFFF || cd_disk == 0xFFFF || disk_entries == 0xFFFF || entries == 0xFFFF ||
+                           cd_size == 0xFFFFFFFFu || cd_offset == 0xFFFFFFFFu;
+    const bool has_loc = at >= LOCATOR_SIZE && rd32(p - LOCATOR_SIZE) == SIG_ZIP64_LOCATOR;
+    if (saturated || has_loc) {
+        if (!has_loc) return fail(err, cap, "zip64 end of central directory locator not found");
         const u8* loc = p - LOCATOR_SIZE;
         const u32 z_disk = rd32(loc + 4), disks = rd32(loc + 16);
         const u64 z_offset = rd64(loc + 8);
-        if (z_disk != 0 || disks > 1) return fail(err, cap, "multi-disk zip archives are not supported");
-        if (!fits(z_offset, ZIP64_EOCD_SIZE, tail_start + at - LOCATOR_SIZE))
-            return fail(err, cap, "invalid zip64 end of central directory offset");
-        out->need_zip64 = true;
-        out->zip64_offset = z_offset;
-        return true;
+        if (saturated) {
+            if (z_disk != 0 || disks > 1) return fail(err, cap, "multi-disk zip archives are not supported");
+            if (!fits(z_offset, ZIP64_EOCD_SIZE, tail_start + at - LOCATOR_SIZE))
+                return fail(err, cap, "invalid zip64 end of central directory offset");
+            out->need_zip64 = true;
+            out->zip64_offset = z_offset;
+            return true;
+        }
+        // Non-saturated EOCD with a plausible Zip64 locator right before it: follow Zip64 so EOCD/Zip64 can't diverge.
+        if (z_disk == 0 && disks <= 1 && fits(z_offset, ZIP64_EOCD_SIZE, tail_start + at - LOCATOR_SIZE)) {
+            out->need_zip64 = true;
+            out->zip64_offset = z_offset;
+            return true;
+        }
     }
     if (disk != 0 || cd_disk != 0 || disk_entries != entries)
         return fail(err, cap, "multi-disk zip archives are not supported");
@@ -148,7 +168,10 @@ bool zip_find_end(const u8* tail, u32 tail_len, u64 archive_size, ZipEnd* out, c
 bool zip_parse_zip64_end(const u8* rec, u32 len, u64 archive_size, ZipEnd* end, char* err, u32 cap) {
     if (!rec || len < ZIP64_EOCD_SIZE || rd32(rec) != SIG_ZIP64_EOCD)
         return fail(err, cap, "invalid zip64 end of central directory record");
-    if (rd64(rec + 4) < ZIP64_EOCD_SIZE - 12) return fail(err, cap, "invalid zip64 end of central directory size");
+    const u64 rec_size = rd64(rec + 4);
+    if (rec_size < ZIP64_EOCD_SIZE - 12) return fail(err, cap, "invalid zip64 end of central directory size");
+    if (!fits(end->zip64_offset, 12, archive_size) || !fits(end->zip64_offset + 12, rec_size, archive_size))
+        return fail(err, cap, "zip64 end of central directory extends past archive");
     const u32 disk = rd32(rec + 16), cd_disk = rd32(rec + 20);
     const u64 disk_entries = rd64(rec + 24), entries = rd64(rec + 32), cd_size = rd64(rec + 40), cd_offset = rd64(rec + 48);
     if (disk != 0 || cd_disk != 0 || disk_entries != entries)
@@ -168,9 +191,12 @@ bool zip_parse_cd(const u8* cd, u64 cd_len, u64 entry_count, u64 archive_size, Z
     *out = {};
     if (cd_len > ZIP_MAX_CD_SIZE || entry_count > ZIP_MAX_ENTRIES || entry_count * CENTRAL_SIZE > cd_len || (!cd && cd_len))
         return fail(err, cap, "invalid central directory size");
-    // Names take at most the directory's variable-length bytes plus a NUL each.
-    if (!vec_reserve(&out->entries, (u32)entry_count) ||
-        !vec_reserve(&out->names, (u32)(cd_len - entry_count * CENTRAL_SIZE + entry_count)))
+    // Validate first signature before reserving memory on malformed inputs.
+    if (entry_count > 0 && rd32(cd) != SIG_CENTRAL)
+        return fail(err, cap, "invalid central directory entry 0");
+    const u64 est_names = cd_len - entry_count * CENTRAL_SIZE + entry_count;
+    const u32 init_names = est_names < 65536 ? (u32)est_names : 65536u;
+    if (!vec_reserve(&out->entries, (u32)entry_count) || (init_names && !vec_reserve(&out->names, init_names)))
         return fail_free(out, err, cap, "out of memory");
     u64 pos = 0;
     for (u64 i = 0; i < entry_count; ++i) {
@@ -204,6 +230,8 @@ bool zip_parse_cd(const u8* cd, u64 cd_len, u64 entry_count, u64 archive_size, Z
         e.name = out->names.count;
         e.name_len = name_len;
         e.is_dir = name[name_len - 1] == '/' || name[name_len - 1] == '\\';
+        if (!vec_reserve(&out->names, out->names.count + name_len + 1))
+            return fail_free(out, err, cap, "out of memory");
         char* dst = out->names.data + out->names.count;
         for (u32 k = 0; k < name_len; ++k) dst[k] = name[k] == '\\' ? '/' : (char)name[k];
         dst[name_len] = 0;
@@ -212,6 +240,24 @@ bool zip_parse_cd(const u8* cd, u64 cd_len, u64 entry_count, u64 archive_size, Z
         pos += CENTRAL_SIZE + name_len + extra_len + comment_len;
     }
     if (pos != cd_len) return fail_free(out, err, cap, "central directory size mismatch");
+
+    // Reject duplicate entry names (case-insensitive) to prevent ZIP parser differentials.
+    if (out->entries.count > 1) {
+        Vec<u32> idx = {};
+        if (!vec_reserve(&idx, out->entries.count)) return fail_free(out, err, cap, "out of memory");
+        for (u32 i = 0; i < out->entries.count; ++i) idx.data[i] = i;
+        idx.count = out->entries.count;
+        qsort_s(idx.data, idx.count, sizeof(u32), cmp_zip_idx, out);
+        for (u32 i = 0; i + 1 < idx.count; ++i) {
+            const char* a = zip_name(out, &out->entries.data[idx.data[i]]);
+            const char* b = zip_name(out, &out->entries.data[idx.data[i + 1]]);
+            if (path_ieq(a, b)) {
+                vec_free(&idx);
+                return fail_free(out, err, cap, "duplicate zip entry \"%.200s\"", a);
+            }
+        }
+        vec_free(&idx);
+    }
     return true;
 }
 
@@ -221,14 +267,34 @@ void zip_free(ZipDir* z) {
 }
 
 bool zip_local_data_offset(const u8* hdr, u32 hdr_len, const ZipEntry* e, u64 archive_size, u64* data_offset, char* err,
-                           u32 cap) {
+                           u32 cap, const char* expected_name) {
     *data_offset = 0;
     if (!hdr || hdr_len < ZIP_LOCAL_HEADER_SIZE || rd32(hdr) != SIG_LOCAL)
         return fail(err, cap, "invalid local file header");
+    const u16 lflags = rd16(hdr + 6);
+    if (lflags & ENCRYPTED_FLAGS) return fail(err, cap, "encrypted zip entries are not supported");
     if (rd16(hdr + 8) != e->method) return fail(err, cap, "local file header does not match the central directory");
+    if (!(lflags & 8u)) {
+        const u32 lcrc = rd32(hdr + 14), lcsize = rd32(hdr + 18), lusize = rd32(hdr + 22);
+        if (lcrc != e->crc32 || (lcsize != 0xFFFFFFFFu && lcsize != e->csize) ||
+            (lusize != 0xFFFFFFFFu && lusize != e->usize))
+            return fail(err, cap, "local file header does not match the central directory");
+    }
+    const u32 lname_len = rd16(hdr + 26), lextra_len = rd16(hdr + 28);
+    if (expected_name) {
+        if (lname_len != e->name_len) return fail(err, cap, "local file header name does not match the central directory");
+        if (hdr_len >= ZIP_LOCAL_HEADER_SIZE + lname_len) {
+            const u8* lname = hdr + ZIP_LOCAL_HEADER_SIZE;
+            for (u32 k = 0; k < lname_len; ++k) {
+                const char c = lname[k] == '\\' ? '/' : (char)lname[k];
+                if (c != expected_name[k])
+                    return fail(err, cap, "local file header name does not match the central directory");
+            }
+        }
+    }
     if (!fits(e->local_offset, ZIP_LOCAL_HEADER_SIZE, archive_size)) return fail(err, cap, "invalid local header offset");
     const u64 start = e->local_offset + ZIP_LOCAL_HEADER_SIZE;
-    const u32 extra = (u32)rd16(hdr + 26) + rd16(hdr + 28);
+    const u32 extra = lname_len + lextra_len;
     if (!fits(start, extra, archive_size) || !fits(start + extra, e->csize, archive_size))
         return fail(err, cap, "entry data lies outside the archive");
     const u64 off = start + extra;
@@ -236,8 +302,10 @@ bool zip_local_data_offset(const u8* hdr, u32 hdr_len, const ZipEntry* e, u64 ar
     return true;
 }
 
-bool zip_extract(const ZipEntry* e, const u8* data, u64 data_len, InflateSink sink, void* user, char* err, u32 cap) {
-    if (e->flags & 1) return fail(err, cap, "encrypted zip entries are not supported");
+bool zip_extract(const ZipEntry* e, const u8* data, u64 data_len, u64 max_out, InflateSink sink, void* user, char* err,
+                 u32 cap) {
+    if (e->flags & ENCRYPTED_FLAGS) return fail(err, cap, "encrypted zip entries are not supported");
+    if (e->usize > max_out) return fail(err, cap, "entry uncompressed size exceeds limit");
     if (data_len < e->csize || (!data && e->csize)) return fail(err, cap, "entry data is truncated");
     ExtractSink s = { sink, user, 0 };
     if (e->method == 0) {
@@ -261,3 +329,5 @@ bool zip_extract(const ZipEntry* e, const u8* data, u64 data_len, InflateSink si
     if (s.crc != e->crc32) return fail(err, cap, "CRC-32 mismatch");
     return true;
 }
+
+}  // namespace extup_detail

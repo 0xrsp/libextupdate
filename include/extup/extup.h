@@ -107,6 +107,9 @@ bool extup_download();
 void extup_cancel();
 // Waits up to `ms` for the worker to be idle. True when it is.
 bool extup_wait(u32 ms);
+// Updates cfg.skip_tag at runtime (null or "" clears it). If the current state is EXTUP_AVAILABLE for that tag,
+// transitions immediately to EXTUP_UP_TO_DATE (with skipped = true).
+void extup_set_skip_tag(const char* tag);
 
 enum ExtupApply : u8 {
     EXTUP_APPLY_NONE,               // unschedule

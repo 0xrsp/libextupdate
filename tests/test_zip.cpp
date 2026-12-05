@@ -8,6 +8,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+using namespace extup_detail;
+
 namespace {
 
 struct DeflateVector {
@@ -657,7 +659,7 @@ bool extract(const u8* z, u64 n, const ZipEntry* e, Collect* c, char* err, u32 c
     u64 off = 0;
     if (!zip_local_data_offset(z + e->local_offset, (u32)hdr_len, e, n, &off, err, cap)) return false;
     CHECK(off <= n && e->csize <= n - off);
-    return zip_extract(e, z + off, e->csize, collect_sink, c, err, cap);
+    return zip_extract(e, z + off, e->csize, 64ull << 20, collect_sink, c, err, cap);
 }
 
 const ZipEntry* find_entry(const ZipDir* d, const char* name) {
@@ -1328,63 +1330,85 @@ TEST(test_zip_extract_checks, "zip: extract checks sizes, CRC, method, encryptio
     e.usize = t.plain.count;
     e.crc32 = crc32_update(0, t.plain.data, t.plain.count);
     Collect c = {};
-    CHECK(zip_extract(&e, t.comp.data, t.comp.count, collect_sink, &c, err, sizeof(err)));
+    constexpr u64 CAP = 64ull << 20;
+    CHECK(zip_extract(&e, t.comp.data, t.comp.count, CAP, collect_sink, &c, err, sizeof(err)));
     CHECK(same_bytes(c.out, t.plain));
-    CHECK(zip_extract(&e, t.comp.data, t.comp.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(zip_extract(&e, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
+    // Zip-bomb cap enforcement: max_out smaller than e.usize must fail before inflating.
+    CHECK(!zip_extract(&e, t.comp.data, t.comp.count, e.usize - 1, nullptr, nullptr, err, sizeof(err)));
     ZipEntry x = e;
     x.crc32 ^= 1;
-    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
     x = e;
     x.usize -= 1;
-    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
     x.usize += 2;
-    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
     x = e;
     x.flags = 1;
-    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
+    x.flags = 1u << 6;
+    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
+    x.flags = 1u << 13;
+    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
     x = e;
     x.method = 12;
-    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, nullptr, nullptr, err, sizeof(err)));
-    CHECK(!zip_extract(&e, t.comp.data, t.comp.count - 1, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&e, t.comp.data, t.comp.count - 1, CAP, nullptr, nullptr, err, sizeof(err)));
     x = e;
     x.csize -= 1;                                   // deflate stream cut short
-    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, t.comp.data, t.comp.count, CAP, nullptr, nullptr, err, sizeof(err)));
     Vec<u8> longer = {};
     vec_append(&longer, t.comp.data, t.comp.count);
     vec_push(&longer, (u8)0);
     x = e;
     x.csize += 1;                                   // a byte after the deflate stream
-    CHECK(!zip_extract(&x, longer.data, longer.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, longer.data, longer.count, CAP, nullptr, nullptr, err, sizeof(err)));
     Collect fail = {};
     fail.limit = 10;
-    CHECK(!zip_extract(&e, t.comp.data, t.comp.count, collect_sink, &fail, err, sizeof(err)));
+    CHECK(!zip_extract(&e, t.comp.data, t.comp.count, CAP, collect_sink, &fail, err, sizeof(err)));
 
     // Stored.
     ZipEntry s = {};
     s.csize = s.usize = t.text.count;
     s.crc32 = crc32_update(0, t.text.data, t.text.count);
     c.out.count = 0;
-    CHECK(zip_extract(&s, t.text.data, t.text.count, collect_sink, &c, err, sizeof(err)) && same_bytes(c.out, t.text));
+    CHECK(zip_extract(&s, t.text.data, t.text.count, CAP, collect_sink, &c, err, sizeof(err)) && same_bytes(c.out, t.text));
     x = s;
     x.usize += 1;
-    CHECK(!zip_extract(&x, t.text.data, t.text.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, t.text.data, t.text.count, CAP, nullptr, nullptr, err, sizeof(err)));
     x = s;
     x.crc32 = 0;
-    CHECK(!zip_extract(&x, t.text.data, t.text.count, nullptr, nullptr, err, sizeof(err)));
+    CHECK(!zip_extract(&x, t.text.data, t.text.count, CAP, nullptr, nullptr, err, sizeof(err)));
     CHECK(err[0] != 0);
     x = {};
-    CHECK(zip_extract(&x, nullptr, 0, nullptr, nullptr, err, sizeof(err)));      // empty stored file
+    CHECK(zip_extract(&x, nullptr, 0, CAP, nullptr, nullptr, err, sizeof(err)));      // empty stored file
 
-    // Local headers.
+    // Local headers (must match CD CRC/sizes unless bit 3 data descriptor is set, and name when provided).
     u8 hdr[40] = { 'P', 'K', 3, 4, 20, 0, 0, 0, 8, 0 };
+    const u32 crc = e.crc32, cs = (u32)e.csize, us = (u32)e.usize;
+    memcpy(hdr + 14, &crc, 4);
+    memcpy(hdr + 18, &cs, 4);
+    memcpy(hdr + 22, &us, 4);
     hdr[26] = 5;
     hdr[28] = 3;
+    memcpy(hdr + 30, "a.bin", 5);
+    e.name_len = 5;
     u64 off = 0;
     e.local_offset = 100;
-    CHECK(zip_local_data_offset(hdr, 30, &e, 1000000, &off, err, sizeof(err)) && off == 138);
+    CHECK(zip_local_data_offset(hdr, 35, &e, 1000000, &off, err, sizeof(err), "a.bin") && off == 138);
+    CHECK(!zip_local_data_offset(hdr, 35, &e, 1000000, &off, err, sizeof(err), "b.bin"));
     CHECK(!zip_local_data_offset(hdr, 29, &e, 1000000, &off, err, sizeof(err)));
     CHECK(!zip_local_data_offset(hdr, 30, &e, 138 + e.csize - 1, &off, err, sizeof(err)));
     CHECK(zip_local_data_offset(hdr, 30, &e, 138 + e.csize, &off, err, sizeof(err)));
+    hdr[14] ^= 1;
+    CHECK(!zip_local_data_offset(hdr, 30, &e, 1000000, &off, err, sizeof(err)));        // CRC mismatch
+    hdr[6] = 8;                                                                         // bit 3 data descriptor
+    CHECK(zip_local_data_offset(hdr, 30, &e, 1000000, &off, err, sizeof(err)));
+    hdr[6] = 1;                                                                         // encrypted
+    CHECK(!zip_local_data_offset(hdr, 30, &e, 1000000, &off, err, sizeof(err)));
+    hdr[6] = 0;
+    hdr[14] ^= 1;
     hdr[8] = 0;
     CHECK(!zip_local_data_offset(hdr, 30, &e, 1000000, &off, err, sizeof(err)));        // method differs
     hdr[8] = 8;

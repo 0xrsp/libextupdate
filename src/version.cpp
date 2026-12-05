@@ -20,7 +20,7 @@ struct VerParts {
     bool ok;
 };
 
-// "v1.2.3-rc.1+build" → {1,2,3}, pre "rc.1".
+// "v1.2.3-rc.1+build" -> {1,2,3}, pre "rc.1".
 VerParts ver_split(const char* s) {
     VerParts v = {};
     if (!s) return v;
@@ -89,6 +89,12 @@ int cmp_pre(const char* a, u32 an, const char* b, u32 bn) {
 
 }  // namespace
 
+namespace extup_detail {
+
+bool version_valid(const char* s) { return ver_split(s).ok; }
+
+}  // namespace extup_detail
+
 int extup_version_compare(const char* a, const char* b) {
     const VerParts va = ver_split(a), vb = ver_split(b);
     if (!va.ok || !vb.ok) {
@@ -108,14 +114,25 @@ int extup_version_compare(const char* a, const char* b) {
 bool extup_module_version(void* module, char* out, u32 cap) {
     if (!out || !cap) return false;
     out[0] = 0;
-    wchar_t path[32768];
-    const DWORD n = GetModuleFileNameW((HMODULE)module, path, ARRAY_COUNT(path));
-    if (!n || n >= ARRAY_COUNT(path)) return false;
+    constexpr u32 PATH_MAX_W = 32768;
+    wchar_t* path = (wchar_t*)malloc(PATH_MAX_W * sizeof(wchar_t));
+    if (!path) return false;
+    const DWORD n = GetModuleFileNameW((HMODULE)module, path, PATH_MAX_W);
+    if (!n || n >= PATH_MAX_W) {
+        free(path);
+        return false;
+    }
     DWORD ignored = 0;
     const DWORD size = GetFileVersionInfoSizeW(path, &ignored);
-    if (!size) return false;
+    if (!size) {
+        free(path);
+        return false;
+    }
     void* data = malloc(size);
-    if (!data) return false;
+    if (!data) {
+        free(path);
+        return false;
+    }
     bool ok = false;
     if (GetFileVersionInfoW(path, 0, size, data)) {
         struct LangCp { WORD lang, cp; };
@@ -128,6 +145,7 @@ bool extup_module_version(void* module, char* out, u32 cap) {
         for (u32 k = 0; k < ARRAY_COUNT(keys) && !ok; ++k) {
             wchar_t q[96];
             _snwprintf(q, ARRAY_COUNT(q), L"\\StringFileInfo\\%04x%04x\\%s", first.lang, first.cp, keys[k]);
+            q[ARRAY_COUNT(q) - 1] = 0;
             wchar_t* val = nullptr;
             UINT len = 0;
             if (VerQueryValueW(data, q, (void**)&val, &len) && val && len > 1 && val[0])
@@ -137,13 +155,14 @@ bool extup_module_version(void* module, char* out, u32 cap) {
             VS_FIXEDFILEINFO* fi = nullptr;
             UINT len = 0;
             if (VerQueryValueW(data, L"\\", (void**)&fi, &len) && fi && len >= sizeof(*fi)) {
-                snprintf(out, cap, "%u.%u.%u", HIWORD(fi->dwProductVersionMS), LOWORD(fi->dwProductVersionMS),
-                         HIWORD(fi->dwProductVersionLS));
-                ok = true;
+                const int w = snprintf(out, cap, "%u.%u.%u", HIWORD(fi->dwProductVersionMS), LOWORD(fi->dwProductVersionMS),
+                                       HIWORD(fi->dwProductVersionLS));
+                ok = w > 0 && (u32)w < cap;
             }
         }
     }
     free(data);
+    free(path);
     if (!ok) out[0] = 0;
     return ok;
 }
@@ -153,7 +172,7 @@ bool extup_is_dev_build(const char* dir) {
     const char* markers[] = { "CMakeCache.txt", "build.ninja" };
     for (u32 i = 0; i < ARRAY_COUNT(markers); ++i) {
         char p[PATH_CAP];
-        if (path_join(p, sizeof(p), dir, markers[i]) && path_is_file(p)) return true;
+        if (path_join(p, sizeof(p), dir, markers[i]) && extup_detail::path_is_file_long(p)) return true;
     }
     return false;
 }

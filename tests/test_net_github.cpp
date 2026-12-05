@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <string.h>
 
+using namespace extup_detail;
+
 static bool net_tests_on() {
     char v[8];
     const DWORD n = GetEnvironmentVariableA("EXTUPDATE_NET_TESTS", v, sizeof(v));
@@ -69,13 +71,15 @@ TEST(test_net_zip_ranges, "net: real release zip, central directory and one entr
             const u32 len = (u32)(ZIP_LOCAL_HEADER_SIZE + pick->name_len + 512 + pick->csize);
             u64 data_off = 0;
             ok = fetch_range_mem(&f, zip->url, pick->local_offset, len, &buf, &not_partial, err, sizeof(err)) &&
-                 zip_local_data_offset(buf.data, buf.count, pick, zip->size, &data_off, err, sizeof(err));
+                 zip_local_data_offset(buf.data, buf.count, pick, zip->size, &data_off, err, sizeof(err),
+                                       zip_name(&dir, pick));
             CHECKF(ok, "%s", err);
             const u64 skip = data_off - pick->local_offset;
             if (ok && skip + pick->csize <= buf.count) {
                 struct Count { u64 n; };
                 Count c = {};
-                CHECKF(zip_extract(pick, buf.data + skip, pick->csize, [](void* u, const u8*, u32 n) { ((Count*)u)->n += n; return true; },
+                CHECKF(zip_extract(pick, buf.data + skip, pick->csize, EXTUP_MAX_EXTRACT_BYTES,
+                                   [](void* u, const u8*, u32 n) { ((Count*)u)->n += n; return true; },
                                    &c, err, sizeof(err)), "%s: %s", zip_name(&dir, pick), err);
                 CHECK(c.n == pick->usize);
             }

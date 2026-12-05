@@ -4,6 +4,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+namespace extup_detail {
+
 namespace {
 
 constexpr u32 FAST_BITS = 10;
@@ -260,6 +262,10 @@ u8 huffman_block(State* s, const Huffman* lit, const Huffman* dist) {
     u8 st = INFLATE_OK;
     for (;;) {
         if (op > flush_at) {
+            if (b.cnt < b.pad) {
+                st = INFLATE_TRUNCATED;
+                break;
+            }
             s->op = op;
             st = flush(s, true);
             if (st) break;
@@ -426,3 +432,5 @@ u32 crc32_update(u32 crc, const void* p, u64 n) {
     while (n--) crc = CRC.t[0][(crc ^ *b++) & 0xFF] ^ (crc >> 8);
     return ~crc;
 }
+
+}  // namespace extup_detail

@@ -10,8 +10,8 @@ Common steps for every app:
 4. `extup_init` first thing in the GUI's main, `extup_check` once the window exists, a prompt drawn from
    `extup_status`, `extup_shutdown` as the very last call (after the app's own shutdown, before any
    `TerminateProcess` / `ExitProcess` fast exit).
-5. A settings toggle "Check for updates on startup" (default on), the skipped tag, a "Check now" button
-   (`EXTUP_CHECK_IGNORE_SKIP`) and the version on the About page.
+5. A settings toggle "Check for updates on startup" (default on), the skipped tag (also updatable at runtime via
+   `extup_set_skip_tag`), a "Check now" button (`EXTUP_CHECK_IGNORE_SKIP`) and the version on the About page.
 6. Release side: tag `vX.Y.Z`; upload `SHA256SUMS.txt` made with `cmake/extupdate_manifest.cmake` for multi-file apps.
 
 The worker calls `cfg.notify` from a background thread: point it at the app's wake (`app_wake()` from `zc/wake.h`, or
@@ -42,6 +42,8 @@ The worker calls `cfg.notify` from a background thread: point it at the app's wa
 - Config: `archive_asset = "Overseer-{version}-win-x64.zip"` (needed when the API is rate limited),
   `current_version` = "0.4.0" from the VERSIONINFO (`extup_module_version(dll_module, ...)` or a CMake define).
 - Overseer.exe, Overseer.dll and chrome_elf.dll must be replaced together (signing); they are: one swap.
+- Add `version` to `ADE_DLL_DELAYLOAD` in `cmake/cef.cmake` (`extupdate` links `version.lib` for `extup_module_version`)
+  so `Overseer.dll` continues to pass `tools/dll_imports.cmake`.
 - `extup_init` only in the browser process path of `app_main`, before `instance_claim` (the relaunched process waits
   there for the old one to exit, then claims the instance). Never in CEF subprocesses (`--type=...`) or
   `--mcp-bridge` helpers.

@@ -4,6 +4,8 @@
 // malformed data fails with a message, never crashes, hangs or writes out of bounds.
 #include "zc/vec.h"
 
+namespace extup_detail {
+
 // ---- inflate ----
 
 // Receives decoded bytes in order, in chunks of any size. Return false to stop (inflate then fails with SINK_FAILED).
@@ -48,8 +50,8 @@ struct ZipEnd {
 // Finds the end of central directory record in `tail`, the last tail_len bytes of an archive of archive_size bytes
 // (tail_len <= archive_size; read min(archive_size, ZIP_TAIL_MAX) bytes). Picks the last EOCD signature whose comment
 // length matches the bytes after it. Multi-disk archives are refused. When the record says zip64 (0xFFFF /
-// 0xFFFFFFFF fields) the zip64 locator must be inside `tail`: need_zip64 / zip64_offset are set and the other
-// fields stay unset until zip_parse_zip64_end. Otherwise the central directory must lie inside the archive.
+// 0xFFFFFFFF fields) or carries a valid zip64 locator, need_zip64 / zip64_offset are set and the other fields stay
+// unset until zip_parse_zip64_end. Otherwise the central directory must lie inside the archive.
 bool zip_find_end(const u8* tail, u32 tail_len, u64 archive_size, ZipEnd* out, char* err, u32 cap);
 // Parses the ZIP64_EOCD_SIZE bytes of the zip64 end of central directory record into `end` (clears need_zip64).
 bool zip_parse_zip64_end(const u8* rec, u32 len, u64 archive_size, ZipEnd* end, char* err, u32 cap);
@@ -58,7 +60,7 @@ struct ZipEntry {
     u32 name;               // offset of the NUL-terminated name in ZipDir.names ('\' converted to '/')
     u32 name_len;
     u16 method;             // 0 stored, 8 deflate (others: zip_extract fails)
-    u16 flags;              // general purpose bit flags (bit 0: encrypted)
+    u16 flags;              // general purpose bit flags (bit 0 / 6 / 13: encrypted)
     u32 crc32;
     u64 csize;              // compressed / uncompressed size (zip64 extra field applied)
     u64 usize;
@@ -72,18 +74,21 @@ struct ZipDir {
 };
 
 // Parses a whole central directory (cd_len bytes, entry_count entries as ZipEnd says). Every entry's local header
-// offset and compressed size must fit inside the archive (local_offset + 30 + csize <= cd_offset is NOT required:
-// some writers put data after the directory, but local_offset + 30 <= archive_size is). Names must be valid UTF-8
-// without NUL. False with a message on anything malformed (the dir is then freed).
+// offset and compressed size must fit inside the archive. Names must be valid UTF-8 without NUL and unique
+// (case-insensitive). False with a message on anything malformed (the dir is then freed).
 bool zip_parse_cd(const u8* cd, u64 cd_len, u64 entry_count, u64 archive_size, ZipDir* out, char* err, u32 cap);
 void zip_free(ZipDir* z);
 inline const char* zip_name(const ZipDir* z, const ZipEntry* e) { return z->names.data + e->name; }
 
 // Archive offset of an entry's compressed data, from the first hdr_len (>= 30) bytes of its local header (read at
-// e->local_offset): local_offset + 30 + name length + extra length. Checks the signature.
+// e->local_offset): local_offset + 30 + name length + extra length. Checks signature, flags, method, sizes/CRC
+// (unless bit 3 data descriptor is set), and (when expected_name != null) filename consistency with the CD.
 bool zip_local_data_offset(const u8* hdr, u32 hdr_len, const ZipEntry* e, u64 archive_size, u64* data_offset, char* err,
-                           u32 cap);
+                           u32 cap, const char* expected_name = nullptr);
 
 // Decodes an entry's compressed bytes (exactly e->csize bytes from its data offset) to `sink`: stored or deflate,
-// output must be exactly e->usize bytes with a matching CRC-32. Encrypted entries are refused.
-bool zip_extract(const ZipEntry* e, const u8* data, u64 data_len, InflateSink sink, void* user, char* err, u32 cap);
+// output must be at most `max_out` bytes and match e->usize and CRC-32. Encrypted entries are refused.
+bool zip_extract(const ZipEntry* e, const u8* data, u64 data_len, u64 max_out, InflateSink sink, void* user, char* err,
+                 u32 cap);
+
+}  // namespace extup_detail
