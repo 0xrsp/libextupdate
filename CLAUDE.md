@@ -2,8 +2,9 @@
 
 Self-update library for the Win32 / Dear ImGui apps (`K:\source\peregrine-decomp`, `K:\source\multi-acc-ade`
 (Overseer), `K:\source\sane-win-term`, `K:\source\lw-github-gui` (Sandcat)). Each app adds it as a git submodule
-(`third_party/libextupdate`), `import`s `libextupdate.sb` after `libzcomms.sb` and `use`s `extupdate`. Not part of
-libzcomms, but built on it: consumers provide `libzcomms.sb`, and standalone builds use `third_party/libzcomms`.
+(`third_party/libextupdate`), `require`s `libextupdate` (`libextupdate.sb`) and `use`s `extupdate`. Not part of
+libzcomms, but built on it: `libextupdate.sb` does `require libzcomms third_party/libzcomms`, which a host's own
+`require libzcomms` overrides; standalone builds use `third_party/libzcomms`.
 The library has no UI: each app draws its own prompt from `extup_status`. Public API: `include/extup/extup.h`.
 
 ## Git
@@ -24,7 +25,7 @@ The library has no UI: each app draws its own prompt from `extup_status`. Public
 | `src/files.cpp` | hashing, renames with retries, folder trees (long paths) |
 | `src/manifest.cpp`, `src/release.cpp`, `src/version.cpp` | manifest / GitHub JSON parsing, version compare |
 | `src/inflate.cpp`, `src/zip.cpp` (`src/zip.h`) | raw DEFLATE decoder and zip structures (pure) |
-| `libextupdate.sb`, `simpbuild.sb` | reusable consumer manifest and standalone build manifest |
+| `libextupdate.sb`, `simpbuild.sb` | package manifest (`require`) and standalone build manifest |
 | `tools/make_manifest.ps1` | release side: writes SHA256SUMS.txt for a staged folder |
 | `examples/extup_check.cpp` | `extupdate-check.exe`: check / download / apply a real repository's release into a folder |
 | `tools/zip-vectors/` | Python generator of the zip / inflate test vectors |

@@ -3,9 +3,9 @@
 Common steps for every app:
 
 1. `git submodule add https://github.com/0xrsp/libextupdate third_party/libextupdate` (once the repository exists).
-2. In `simpbuild.sb`, after `import third_party/libzcomms/libzcomms.sb`:
-   `import third_party/libextupdate/libextupdate.sb`, then `use extupdate` on the GUI target only (not on shared core
-   libraries or CLIs that don't update).
+2. In `simpbuild.sb`, add `require libextupdate third_party/libextupdate` (alongside `require libzcomms
+   third_party/libzcomms`, so the host's copy of `libzcomms` wins), then `use extupdate` on the GUI target only (not on
+   shared core libraries or CLIs that don't update).
 3. A version the app knows at run time (`current_version`). Without one every release whose files differ is offered
    (hash-only mode), which also offers a *downgrade* when someone runs a newer build.
 4. `extup_init` first thing in the GUI's main, `extup_check` once the window exists, a prompt drawn from

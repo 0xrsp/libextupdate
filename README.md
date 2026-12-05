@@ -39,18 +39,18 @@ powershell -NoProfile -ExecutionPolicy Bypass -File third_party/libextupdate/too
 
 ## Usage
 
-Add as a git submodule (alongside `libzcomms`, which must be imported first):
+Add as a git submodule:
 
 ```sh
 git submodule add https://github.com/0xrsp/libextupdate third_party/libextupdate
 ```
 
-Import `libextupdate.sb` from your `simpbuild.sb` after `libzcomms.sb` (the `extupdate` target is marked `manual`, so
-it is built only when a target `use`s it):
+Require the package from your `simpbuild.sb` and `use extupdate` (when your manifest also `require`s `libzcomms`, your
+copy wins over `libextupdate`'s nested submodule):
 
 ```
-import third_party/libzcomms/libzcomms.sb
-import third_party/libextupdate/libextupdate.sb
+require libzcomms third_party/libzcomms
+require libextupdate third_party/libextupdate
 
 exe app windows
     src src/*.cpp

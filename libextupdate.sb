@@ -1,7 +1,10 @@
-# Reusable library manifest for consumers (import libzcomms.sb first):
-#     import third_party/libzcomms/libzcomms.sb
-#     import third_party/libextupdate/libextupdate.sb
-# Marked `manual` so consumers only build `extupdate` when they `use` it.
+# libextupdate: simpbuild package manifest.
+# A host requires it once, at the path of its own submodule:
+#     require libextupdate third_party/libextupdate
+# If the host also requires libzcomms, the host's registration of libzcomms wins and this file reuses it.
+# Only targets something uses are built (a package's targets are on demand).
+
+require libzcomms third_party/libzcomms
 
 lib extupdate
     src src/*.cpp
@@ -10,4 +13,3 @@ lib extupdate
     public use zc_core zc_text zc_fs zc_os zc_net
     public syslibs version
     use zc_flags zc_warnings
-    manual

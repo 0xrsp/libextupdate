@@ -3,7 +3,7 @@ project libextupdate
 cstd 11
 cxxstd 20
 
-import third_party/libzcomms/libzcomms.sb
+require libzcomms third_party/libzcomms
 import libextupdate.sb
 
 exe extupdate-tests
