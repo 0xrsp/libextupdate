@@ -23,6 +23,7 @@ The library has no UI: each app draws its own prompt from `extup_status`. Public
 | `src/install.cpp` | `.extupdate` folder: plan, lock, journaled swap + rollback, pending marker, relaunch |
 | `src/fetch.cpp` | HTTP over `zc/http.h`: small GETs, byte ranges, streamed + hashed file downloads |
 | `src/files.cpp` | hashing, renames with retries, folder trees (long paths) |
+| `src/hashcache.cpp` | `.extupdate\hashes.txt`: local file hashes by size + times, so a check rehashes only changed files |
 | `src/manifest.cpp`, `src/release.cpp`, `src/version.cpp` | manifest / GitHub JSON parsing, version compare |
 | `src/inflate.cpp`, `src/zip.cpp` (`src/zip.h`) | raw DEFLATE decoder and zip structures (pure) |
 | `libextupdate.sb`, `simpbuild.sb` | package manifest (`require`) and standalone build manifest |

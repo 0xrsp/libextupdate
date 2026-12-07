@@ -213,6 +213,56 @@ TEST(test_e2e_digest_mode, "e2e: single files by GitHub digests, applied now") {
     fake_stop(&f);
 }
 
+TEST(test_e2e_hash_cache, "e2e: local hashes are cached by size + times; a changed file is hashed again") {
+    const u64 settle = g_hash_cache_settle;
+    g_hash_cache_settle = 0;        // the files were just written
+    Fake f;
+    fake_start(&f, "e2e-hashcache");
+    put(&f, "tool.dat", "old tool");
+    put(&f, "lib.dat", "same lib");
+    const Asset assets[] = { { "tool.dat", "new tool", 8, true }, { "lib.dat", "same lib", 8, true } };
+    fake_release(&f, "v2.0.0", assets, 2);
+    ExtupConfig cfg = fake_config(&f, "1.0.0");
+    CHECK(extup_init(&cfg) == EXTUP_INIT_OK);
+    ExtupStatus st = run_check(0);
+    CHECKF(st.state == EXTUP_AVAILABLE && st.files_changed == 1, "state %u changed %u: %s", st.state, st.files_changed,
+           st.error);
+
+    char cache[PATH_CAP];
+    file_at(cache, &f, ".extupdate/hashes.txt");
+    Vec<char> text = {};
+    CHECK(tf_read(cache, &text) && vec_push(&text, '\0'));
+    char old_hex[65], new_hex[65];
+    tf_sha_hex("old tool", 8, old_hex);
+    tf_sha_hex("new tool", 8, new_hex);
+    char* at = text.data ? strstr(text.data, old_hex) : nullptr;
+    CHECK(at && strstr(text.data, " tool.dat\n") && strstr(text.data, " lib.dat\n"));
+
+    // The check trusts the cache while the stamp holds: claim tool.dat already has the new content. Bad lines are
+    // skipped.
+    if (at) memcpy(at, new_hex, 64);
+    text.count--;
+    buf_printf(&text, "not a line\n%s 1 2 3 ../escape.dat\n", new_hex);
+    CHECK(tf_write(cache, text.data, text.count));
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_UP_TO_DATE, "state %u changed %u: %s", st.state, st.files_changed, st.error);
+
+    // Another write time (and change time): hashed again.
+    char tool[PATH_CAP];
+    file_at(tool, &f, "tool.dat");
+    u64 ms = 0;
+    CHECK(file_mtime_ms(tool, &ms) && file_set_mtime_ms(tool, ms - 10000));
+    st = run_check(0);
+    CHECKF(st.state == EXTUP_AVAILABLE && st.files_changed == 1, "state %u changed %u: %s", st.state, st.files_changed,
+           st.error);
+    vec_free(&text);
+    CHECK(tf_read(cache, &text) && vec_push(&text, '\0'));
+    CHECK(text.data && strstr(text.data, old_hex) && !strstr(text.data, "escape"));
+    vec_free(&text);
+    g_hash_cache_settle = settle;
+    fake_stop(&f);
+}
+
 TEST(test_e2e_gating, "e2e: version gating, skipped release, dev build, errors") {
     Fake f;
     fake_start(&f, "e2e-gating");
