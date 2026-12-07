@@ -187,8 +187,8 @@ bool path_in_extup_dir(const char* root, const char* target) {
     return false;
 }
 
-u8 file_sha256(const char* path, u8 sha[SHA_SIZE], u64* size, const std::atomic<bool>* cancel) {
-    if (size) *size = 0;
+u8 file_open_regular(const char* path, void** out) {
+    *out = nullptr;
     WPath w;
     if (!w.set(path)) return FH_ERROR;
     HANDLE h = CreateFileW(w.p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
@@ -201,18 +201,36 @@ u8 file_sha256(const char* path, u8 sha[SHA_SIZE], u64* size, const std::atomic<
         return FH_ERROR;
     }
     FILE_ATTRIBUTE_TAG_INFO info = {};
-    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &info, sizeof(info))) {
+    u8 result = FH_OK;
+    if (!GetFileInformationByHandleEx(h, FileAttributeTagInfo, &info, sizeof(info))) result = FH_ERROR;
+    else if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) result = FH_IS_DIR;
+    else if (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) result = FH_ERROR;
+    if (result != FH_OK) {
         CloseHandle(h);
-        return FH_ERROR;
+        return result;
     }
-    if (info.FileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-        CloseHandle(h);
-        return FH_IS_DIR;
-    }
-    if (info.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
-        CloseHandle(h);
-        return FH_ERROR;
-    }
+    *out = h;
+    return FH_OK;
+}
+
+void file_close(void* h) {
+    if (h) CloseHandle((HANDLE)h);
+}
+
+bool file_stamp(void* h, FileStamp* s) {
+    *s = {};
+    FILE_BASIC_INFO basic = {};
+    LARGE_INTEGER size = {};
+    if (!GetFileInformationByHandleEx((HANDLE)h, FileBasicInfo, &basic, sizeof(basic)) || !GetFileSizeEx((HANDLE)h, &size))
+        return false;
+    s->size = (u64)size.QuadPart;
+    s->write_time = (u64)basic.LastWriteTime.QuadPart;
+    s->change_time = (u64)basic.ChangeTime.QuadPart;
+    return true;
+}
+
+u8 file_sha256_handle(void* h, u8 sha[SHA_SIZE], u64* size, const std::atomic<bool>* cancel) {
+    if (size) *size = 0;
     const u32 BUF = 1u << 20;
     u8* buf = (u8*)malloc(BUF);
     BcrHash hs = {};
@@ -224,7 +242,7 @@ u8 file_sha256(const char* path, u8 sha[SHA_SIZE], u64* size, const std::atomic<
             break;
         }
         DWORD got = 0;
-        if (!ReadFile(h, buf, BUF, &got, nullptr)) result = FH_ERROR;
+        if (!ReadFile((HANDLE)h, buf, BUF, &got, nullptr)) result = FH_ERROR;
         else if (!got) break;
         else if (!bcr_hash_update(&hs, buf, got)) result = FH_ERROR;
         total += got;
@@ -235,8 +253,17 @@ u8 file_sha256(const char* path, u8 sha[SHA_SIZE], u64* size, const std::atomic<
         bcr_hash_abort(&hs);
     }
     free(buf);
-    CloseHandle(h);
     if (size) *size = total;
+    return result;
+}
+
+u8 file_sha256(const char* path, u8 sha[SHA_SIZE], u64* size, const std::atomic<bool>* cancel) {
+    if (size) *size = 0;
+    void* h = nullptr;
+    const u8 opened = file_open_regular(path, &h);
+    if (opened != FH_OK) return opened;
+    const u8 result = file_sha256_handle(h, sha, size, cancel);
+    file_close(h);
     return result;
 }
 

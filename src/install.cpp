@@ -6,6 +6,7 @@
 //   journal.txt               written before a swap starts, removed when it's done or rolled back
 //   old\<id>\...              files the swap replaced or removed; deleted on a later start (running exes can't be)
 //   installed.txt             the manifest of the last applied update (what pruning may remove)
+//   hashes.txt                hashes of install folder files from the last check, by size + times (hashcache.cpp)
 #include "internal.h"
 #include "zc/crypto.h"
 #include "zc/fileio.h"

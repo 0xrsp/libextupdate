@@ -57,6 +57,7 @@ struct Check {
     u32 strip;                  // bytes of the zip's top-level folder prefix ("App-1.0/") skipped in names
     u64 download_bytes;
     bool no_api;                // the release came from the web fallback (no digests)
+    HashCache hashes;           // local file hashes (loaded for planning, saved after it)
 };
 
 void check_free(Check* c) {
@@ -66,6 +67,7 @@ void check_free(Check* c) {
     vec_free(&c->strs);
     vec_free(&c->manifest_text);
     zip_free(&c->zip);
+    hash_cache_free(&c->hashes);
     *c = {};
     c->archive = -1;
 }
@@ -324,7 +326,7 @@ u32 zip_common_prefix(const ZipDir* z) {
 }
 
 // Is the local file `rel` already what the release has? (changed: missing, other size, other hash)
-bool local_changed(const char* rel, const u8 sha[SHA_SIZE], u64 size, bool* changed, char* err, u32 cap) {
+bool local_changed(Check* c, const char* rel, const u8 sha[SHA_SIZE], u64 size, bool* changed, char* err, u32 cap) {
     char path[PATH_CAP];
     if (!path_confined_under(g.root, rel) || !path_under(path, sizeof(path), g.root, rel))
         return fail(err, cap, "unsafe or too long path: %.300s", rel);
@@ -334,7 +336,7 @@ bool local_changed(const char* rel, const u8 sha[SHA_SIZE], u64 size, bool* chan
         return true;
     }
     u8 local[SHA_SIZE];
-    switch (file_sha256(path, local, nullptr, &g.cancel)) {
+    switch (hash_cache_sha256(&c->hashes, rel, path, local, &g.cancel)) {
     case FH_OK: *changed = memcmp(local, sha, SHA_SIZE) != 0; return true;
     case FH_MISSING:
     case FH_ERROR: *changed = true; return true;
@@ -428,7 +430,7 @@ bool plan_manifest(Check* c, const ReleaseAsset* ma, char* err, u32 cap) {
             else size = c->zip.entries.data[entry].usize;
         }
         bool changed = false;
-        if (ok) ok = local_changed(p, me->sha, size, &changed, err, cap);
+        if (ok) ok = local_changed(c, p, me->sha, size, &changed, err, cap);
         if (!ok || !changed) continue;
         if (!add_want(c, p, me->sha, size, asset, entry)) ok = fail(err, cap, "out of memory");
         if (a) {
@@ -464,7 +466,7 @@ bool plan_manifest(Check* c, const ReleaseAsset* ma, char* err, u32 cap) {
                 const char* p = mf_path(&old, &old.files.data[i]);
                 if (mf_sorted_contains(&m, &m_order, p)) continue;
                 bool changed = true;
-                if (!local_changed(p, old.files.data[i].sha, ~0ull, &changed, err, cap)) {
+                if (!local_changed(c, p, old.files.data[i].sha, ~0ull, &changed, err, cap)) {
                     if (g.cancel.load()) {
                         ok = fail(err, cap, "cancelled");
                         break;
@@ -722,7 +724,7 @@ bool plan_digests(Check* c, char* err, u32 cap) {
         if (!asset_url_ok(a->url)) return fail(err, cap, "unexpected download URL for %s", a->name);
         bool changed = false;
         if (a->has_sha) {
-            if (!local_changed(a->name, a->sha, a->size, &changed, err, cap)) return false;
+            if (!local_changed(c, a->name, a->sha, a->size, &changed, err, cap)) return false;
         } else if (!c->no_api) {
             if (is_exe) return fail(err, cap, "release asset %s has no SHA-256 digest (add a manifest)", a->name);
             continue;
@@ -795,7 +797,10 @@ bool do_check(u32 flags, char* err, u32 cap) {
     }
     const char* manifest_name = g.cfg.manifest_asset ? g.cfg.manifest_asset : "SHA256SUMS.txt";
     const ReleaseAsset* ma = release_asset(&c->rel, manifest_name);
+    hash_cache_load(g.root, &c->hashes);
     ok = ma ? plan_manifest(c, ma, err, cap) : plan_digests(c, err, cap);
+    if (ok) hash_cache_save(g.root, &c->hashes);
+    hash_cache_free(&c->hashes);
     if (!ok) return false;
     Lock l;
     g.st.files_changed = c->want.count;
@@ -1148,6 +1153,8 @@ struct JobArg {
 JobArg g_job;
 
 void worker(void*) {
+    // Background mode (low CPU, I/O and memory priority): hashing and unpacking never compete with the app.
+    const bool background = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) != 0;
     char err[512] = "";
     bool ok = true;
     if (g_job.job != JOB_DOWNLOAD) ok = do_check(g_job.flags, err, sizeof(err));
@@ -1160,6 +1167,7 @@ void worker(void*) {
         set_state(EXTUP_DOWNLOADING);
         ok = do_download(err, sizeof(err));
     }
+    if (background) SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
     {
         Lock l;
         if (!ok) {

@@ -131,6 +131,18 @@ bool dir_is_safe_real(const char* root, const char* dir);
 bool path_in_extup_dir(const char* root, const char* target);
 // SHA-256 of a regular non-reparse file (UTF-8 path, any length). size (may be null) gets its size.
 u8 file_sha256(const char* path, u8 sha[SHA_SIZE], u64* size, const std::atomic<bool>* cancel);
+// file_sha256 in steps: open a regular non-reparse file for reading (FH_OK with *h, a HANDLE for file_close; else
+// FH_MISSING / FH_IS_DIR / FH_ERROR), read its stamp, hash it from the current position.
+u8 file_open_regular(const char* path, void** h);
+void file_close(void* h);
+// What the hash cache keys a file's hash on: any write or attribute change moves change_time (FILETIME ticks).
+struct FileStamp {
+    u64 size;
+    u64 write_time;
+    u64 change_time;
+};
+bool file_stamp(void* h, FileStamp* s);
+u8 file_sha256_handle(void* h, u8 sha[SHA_SIZE], u64* size, const std::atomic<bool>* cancel);
 // Size of a regular non-reparse file; false when missing, directory, or reparse point.
 bool file_size_of(const char* path, u64* size);
 // `root` + '\' + rel with '/' turned into '\'. Rejects empty root; false when it doesn't fit.
@@ -146,6 +158,31 @@ bool dir_make(const char* dir);
 void dir_remove_empty_parents(const char* root, const char* rel);
 // Creates a random-suffixed temp file in `dir` with CREATE_NEW | FILE_FLAG_OPEN_REPARSE_POINT.
 bool file_create_unique_temp(const char* dir, const char* prefix, char* out_path, u32 cap, void** out_handle);
+
+// ---- hash cache (hashcache.cpp): "<root>\.extupdate\hashes.txt" ----
+
+// SHA-256 of install folder files from the last check, keyed by path + FileStamp, so a check only rehashes files that
+// changed since. Only a planning hint: downloads are verified when staged, and removals rehashed at apply.
+struct HashCacheEntry {
+    u32 path;                       // offset in HashCache.strs
+    FileStamp stamp;
+    u8 sha[SHA_SIZE];
+};
+struct HashCache {
+    Vec<HashCacheEntry> old;        // loaded from hashes.txt, sorted by path
+    Vec<HashCacheEntry> cur;        // the files this check looked at: what gets saved
+    Vec<char> strs;
+    bool dirty;                     // something was hashed: save
+};
+// Files changed less than this long ago (FILETIME ticks, default 2 s) aren't cached: a write within the file system's
+// timestamp granularity could leave the stamp unchanged. Tests set 0.
+extern u64 g_hash_cache_settle;
+void hash_cache_load(const char* root, HashCache* c);
+// file_sha256 of `path` (the install folder file `rel`), taken from the cache when its stamp is unchanged.
+u8 hash_cache_sha256(HashCache* c, const char* rel, const char* path, u8 sha[SHA_SIZE], const std::atomic<bool>* cancel);
+// Writes `cur` when anything changed (creating .extupdate if needed); failures are ignored.
+void hash_cache_save(const char* root, const HashCache* c);
+void hash_cache_free(HashCache* c);
 
 // ---- HTTP (fetch.cpp) ----
 
